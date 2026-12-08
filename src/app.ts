@@ -1,50 +1,56 @@
-import express from "express";
+import { randomUUID } from "node:crypto";
+
+import { apiReference } from "@scalar/express-api-reference";
+import { toNodeHandler } from "better-auth/node";
 import cors from "cors";
-import cookieParser from "cookie-parser";
+import express from "express";
+import helmet from "helmet";
+import { pinoHttp } from "pino-http";
 
 import { env } from "./config/env.js";
+import { auth } from "./lib/auth.js";
+import { logger } from "./lib/logger.js";
+import { buildOpenApiDocument } from "./lib/openapi.js";
+import { errorHandler, notFoundHandler } from "./middlewares/error-handler.js";
+import { modules } from "./routes.js";
 
-// routes
-import authRoutes from "./modules/auth/auth.routes.js";
-import userRoutes from "./modules/user/user.routes.js";
-import hotelRoutes from "./modules/hotel/hotel.routes.js";
-import roomRoutes from "./modules/room/room.routes.js";
-import bookingRoutes from "./modules/booking/booking.routes.js";
-// error handling middleware
-import {
-  globalErrorHandler,
-  notFound,
-} from "./middlewares/error.middleware.js";
+export function createApp() {
+  const app = express();
+  app.disable("x-powered-by");
 
-const app = express();
+  app.use(
+    pinoHttp({
+      logger,
+      genReqId: (req, res) => {
+        const id = (req.headers["x-request-id"] as string) || randomUUID();
+        res.setHeader("x-request-id", id);
+        return id;
+      },
+    }),
+  );
 
-// CORS configuration
-app.use(
-  cors({
-    origin: env.FRONTEND_URL,
-    credentials: true,
-  }),
-);
-// middlewares
-app.use(express.json()); // body parsing middleware
-app.use(express.urlencoded({ extended: true })); // Parse URL-encoded bodies
-app.use(cookieParser()); // Parse Cookie header and populate req.cookies
+  // API docs need the Scalar script, so they get no CSP; everything else does.
+  app.get("/api/openapi.json", (_req, res) => {
+    res.json(buildOpenApiDocument());
+  });
+  app.use(
+    "/api/docs",
+    helmet({ contentSecurityPolicy: false }),
+    apiReference({ url: "/api/openapi.json", pageTitle: "Nuzul API" }),
+  );
 
-// auth
-app.use("/api/auth", authRoutes);
-app.use("/api/user", userRoutes);
+  app.use(helmet());
+  app.use(cors({ origin: env.FRONTEND_URL, credentials: true }));
 
-// hotel
-app.use("/api/hotels", hotelRoutes);
+  // Better Auth reads the raw body, so it must come before express.json().
+  app.all("/api/auth/*splat", toNodeHandler(auth));
 
-// rooms
-app.use("/api/rooms", roomRoutes);
+  app.use(express.json({ limit: "100kb" }));
 
-// booking
-app.use("/api/booking", bookingRoutes);
+  for (const module of modules) app.use(module.basePath, module.router);
 
-// error handling middleware
-app.use(notFound);
-app.use(globalErrorHandler);
+  app.use(notFoundHandler);
+  app.use(errorHandler);
 
-export default app;
+  return app;
+}

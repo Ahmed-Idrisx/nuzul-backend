@@ -12,6 +12,24 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: nuzul
+          POSTGRES_PASSWORD: nuzul
+          POSTGRES_DB: nuzul_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U nuzul"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://nuzul:nuzul@localhost:5432/nuzul_test
+      DIRECT_URL: postgresql://nuzul:nuzul@localhost:5432/nuzul_test
+      FRONTEND_URL: http://localhost:3000
+      BETTER_AUTH_SECRET: ci-only-secret-that-is-at-least-32-characters-long
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,5 +41,8 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck
+      - name: openapi.json is up to date
+        run: npm run openapi && git diff --exit-code openapi.json
+      - run: npx prisma migrate deploy
       - run: npm test
       - run: npm run build

@@ -1,142 +1,185 @@
 generator client {
-  provider = "prisma-client-js"
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
-enum UserRole {
-  USER
-  HOTEL_OWNER
+// ─── Users and sign-in (tables used by Better Auth) ───────────────────────────
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum Locale {
+  ar
+  en
 }
 
 model User {
-  id        String  @id @default(cuid())
-  firstName String
-  lastName  String
-  email     String  @unique
-  password  String
-  phone     String
-  image     String?
-  imageId   String?
+  id               String     @id
+  // Better Auth's display name, kept as "firstName lastName".
+  name             String
+  firstName        String
+  lastName         String
+  email            String     @unique
+  emailVerified    Boolean    @default(false)
+  phone            String?
+  image            String?
+  locale           Locale     @default(ar)
+  status           UserStatus @default(ACTIVE)
+  twoFactorEnabled Boolean    @default(false)
+  deletedAt        DateTime?
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
 
-  role       UserRole @default(USER)
-  isVerified Boolean  @default(false)
+  sessions   Session[]
+  accounts   Account[]
+  twoFactors TwoFactor[]
+  roles      UserRole[]
+  auditLogs  AuditLog[]  @relation("AuditActor")
 
-  recentSearchedCities String[] @default([])
-
-  hotel            Hotel?
-  bookings         Booking[]
-  otpVerifications OtpVerification[]
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  @@map("user")
 }
 
-enum OtpType {
-  REGISTER
-  PASSWORD_RESET
-}
-
-model OtpVerification {
-  id   String  @id @default(cuid())
-  type OtpType
-
-  userId String
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  otpHash   String
+model Session {
+  id        String   @id
+  token     String   @unique
   expiresAt DateTime
-
-  createdAt DateTime @default(now())
-
-  @@index([userId, type])
-}
-
-model Hotel {
-  id   String @id @default(cuid())
-  name String
-
-  shortDescription String
-  description      String
-  facilities       String[]
-
-  image   String?
-  imageId String?
-
-  address String
-  country String
-  city    String
-  contact String
-
-  ownerId String @unique
-  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-
-  rooms    Room[]
-  bookings Booking[]
-
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@map("session")
 }
 
-model Room {
-  id       String @id @default(cuid())
-  roomType String
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
 
-  shortDescription String
-  description      String
-  amenities        String[]
+  @@index([userId])
+  @@map("account")
+}
 
-  pricePerNight Decimal  @db.Decimal(10, 2)
-  maxGuests     Int
-  images        String[]
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
-  isAvailable Boolean @default(true)
+  @@index([identifier])
+  @@map("verification")
+}
 
-  hotelId String
-  hotel   Hotel  @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+model TwoFactor {
+  id                      String    @id
+  secret                  String
+  backupCodes             String
+  userId                  String
+  user                    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  verified                Boolean   @default(true)
+  failedVerificationCount Int       @default(0)
+  lockedUntil             DateTime?
 
-  bookings Booking[]
+  @@index([secret])
+  @@index([userId])
+  @@map("twoFactor")
+}
 
+// Better Auth rate limiting is stored here so it works across serverless
+// instances without Redis.
+model RateLimit {
+  id          String @id
+  key         String @unique
+  count       Int
+  lastRequest BigInt
+
+  @@map("rateLimit")
+}
+
+// ─── Platform team: roles and permissions ────────────────────────────────────
+
+model Role {
+  id          String           @id @default(cuid())
+  // Stable identifier used in code and seed, e.g. "super_admin".
+  key         String           @unique
+  nameAr      String
+  nameEn      String
+  description String?
+  // System roles come from the seed and cannot be deleted.
+  isSystem    Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  permissions RolePermission[]
+  users       UserRole[]
+}
+
+// Permission keys live in src/lib/permissions.ts; this table mirrors them so
+// roles can reference them with a foreign key.
+model Permission {
+  key   String           @id
+  roles RolePermission[]
+}
+
+model RolePermission {
+  roleId        String
+  permissionKey String
+  role          Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission    Permission @relation(fields: [permissionKey], references: [key], onDelete: Cascade)
+
+  @@id([roleId, permissionKey])
+}
+
+model UserRole {
+  userId    String
+  roleId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+
+  @@id([userId, roleId])
+  @@index([roleId])
 }
 
-enum BookingStatus {
-  PENDING
-  PAID
-  CANCELLED
-}
+// ─── Audit log ───────────────────────────────────────────────────────────────
 
-enum PaymentMethod {
-  PAY_AT_HOTEL
-  CARD
-}
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  createdAt  DateTime @default(now())
 
-model Booking {
-  id String @id @default(cuid())
-
-  userId String
-  user   User   @relation(fields: [userId], references: [id])
-
-  hotelId String
-  hotel   Hotel  @relation(fields: [hotelId], references: [id])
-
-  roomId String
-  room   Room   @relation(fields: [roomId], references: [id])
-
-  checkInDate  DateTime
-  checkOutDate DateTime
-
-  totalPrice Decimal @db.Decimal(10, 2)
-  guests     Int
-
-  status        BookingStatus @default(PENDING)
-  paymentMethod PaymentMethod @default(PAY_AT_HOTEL)
-  isPaid        Boolean       @default(false)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([createdAt])
 }
