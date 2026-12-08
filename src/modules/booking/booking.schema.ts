@@ -30,4 +30,6 @@ export const updateBookingStatusSchema = z.object({
 
 export type CreateBookingInput = z.infer<typeof createBookingSchema>;
 export type CheckAvailabilityInput = z.infer<typeof checkAvailabilitySchema>;
-export type UpdateBookingStatusInput = z.infer<typeof updateBookingStatusSchema>;
+export type UpdateBookingStatusInput = z.infer<
+  typeof updateBookingStatusSchema
+>;
